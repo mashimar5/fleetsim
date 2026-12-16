@@ -85,13 +85,26 @@ func (s *server) validate(r *AssignRequest) error {
 // pickup ETA alone it always prefers whoever is closest, so a rider in a
 // supply-poor zone is passed over indefinitely. Note it varies only by row, so
 // where every request can be matched it cannot change the assignment at all.
+//
+// Pairs beyond the pickup cap are priced out here, before the solve, at the
+// same constant as the Python policy (batched.INFEASIBLE_COST_S). Dropping them
+// only after solving is not equivalent: the solver still pairs an unreachable
+// rider with some vehicle -- often one a reachable rider needed -- and that
+// vehicle then sits idle. The lambda bonus is still subtracted from priced-out
+// entries so it stays a pure per-row constant.
+const infeasibleCostSec = 1e6
+
 func (s *server) buildCost(r *AssignRequest) []float64 {
 	nR, nV := len(r.Requests), len(r.Vehicles)
 	cost := make([]float64, nR*nV)
 	for i, q := range r.Requests {
 		bonus := r.Lambda * q.ElapsedSec
 		for j, v := range r.Vehicles {
-			cost[i*nV+j] = s.m.TravelSeconds(v.Zone, q.Origin, r.Hour) - bonus
+			eta := s.m.TravelSeconds(v.Zone, q.Origin, r.Hour)
+			if r.MaxPickupETASec > 0 && eta > r.MaxPickupETASec {
+				eta = infeasibleCostSec
+			}
+			cost[i*nV+j] = eta - bonus
 		}
 	}
 	return cost

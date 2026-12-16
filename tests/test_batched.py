@@ -45,6 +45,50 @@ def test_lambda_is_inert_when_vehicles_outnumber_requests(peak, sim):
     assert a["deadhead_mi_per_trip"] == b["deadhead_mi_per_trip"]
 
 
+def _two_rider_world():
+    """Two idle vehicles and two waiting riders. Rider A cannot be reached
+    within the pickup cap by anyone; rider B is 300 s from v0 and 400 s from v1.
+    Solving with A at its raw ETA pairs v0 with A (1210 + 400 < 300 + 5000),
+    then the cap drops that pair -- so B gets the worse vehicle."""
+    import numpy as np
+    from types import SimpleNamespace
+
+    from fleetsim.policy.base import Request
+    from fleetsim.sim.fleet import FleetState
+
+    sec = np.full((4, 4, 24), 9999.0)
+    sec[0, 1], sec[0, 2] = 1210.0, 300.0   # v0 (zone 0) -> A (zone 1), B (zone 2)
+    sec[3, 1], sec[3, 2] = 5000.0, 400.0   # v1 (zone 3)
+    world = SimpleNamespace(seconds=sec)
+    fleet = FleetState(2, np.arange(4), np.array([0, 3]))
+    pending = {0: Request(0, 0.0, 1, 0), 1: Request(1, 0.0, 2, 0)}
+    return world, fleet, pending
+
+
+def test_unreachable_rider_does_not_take_a_vehicle_a_reachable_one_needed():
+    """Regression guard: pairs beyond max_pickup_eta_s are priced out before
+    the solve, not discarded after it."""
+    world, fleet, pending = _two_rider_world()
+    out = BatchedAssignment(30, 0.0, max_pickup_eta_s=1200).on_tick(
+        0.0, pending, fleet, world
+    )
+    assert [(a.vehicle, a.request_id) for a in out] == [(0, 1)]
+
+
+def test_priced_out_pairs_keep_lambda_a_row_constant():
+    """Infeasible entries still carry the lam bonus, so lam remains a per-row
+    constant and cannot change an assignment where every row is matched."""
+    import numpy as np
+
+    from fleetsim.policy.batched import pickup_cost
+
+    eta = np.array([[100.0, 5000.0], [200.0, 300.0]])
+    elapsed = np.array([60.0, 0.0])
+    a = pickup_cost(eta, elapsed, 0.0, 1200.0)
+    b = pickup_cost(eta, elapsed, 2.0, 1200.0)
+    assert np.allclose(a - b, (2.0 * elapsed)[:, None])
+
+
 def test_solve_fits_inside_its_window(peak, sim):
     """A window is only deployable if the solve finishes before the next one."""
     for w in (10, 60, 300):

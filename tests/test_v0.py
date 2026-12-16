@@ -118,5 +118,9 @@ GOLDEN = {
     "wait_all_p90_min": 19.46,
     "wait_all_p99_min": 31.21,
     "deadhead_mi_per_trip": 1.402,
-    "utilization_pct": 51.00,
+    # Was 51.00. Fleet exposure used to run to end_time while revenue only
+    # counts requests before count_until (end_time - 15 min), so utilisation was
+    # understated by 1.75 h / 2 h on this 3-hour fixture: 51.00 * 2 / 1.75 = 58.29.
+    # On a full day the same bias is 22.75 h / 23 h, about 1.1%.
+    "utilization_pct": 58.29,
 }

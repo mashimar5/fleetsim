@@ -36,6 +36,32 @@ from scipy.optimize import linear_sum_assignment
 
 from fleetsim.policy.base import Assignment, TaskKind
 
+# Cost given to a pair the policy will never dispatch. Far above any real ETA
+# (the whole matrix tops out in the low thousands of seconds), and the same for
+# every such pair, so a pair forced in by the solver is chosen arbitrarily and
+# cannot displace a dispatchable one.
+INFEASIBLE_COST_S = 1e6
+
+
+def pickup_cost(eta: np.ndarray, elapsed: np.ndarray, lam: float,
+                max_pickup_eta_s: float) -> np.ndarray:
+    """cost[i][j] = eta(j -> i) - lam * elapsed(i), with pairs beyond the pickup
+    cap priced out *before* the solve.
+
+    Dropping them afterwards is not equivalent. linear_sum_assignment matches
+    min(rows, cols), so a rider no vehicle can reach in time is still paired
+    with something, and the solver picks that vehicle to minimise the total --
+    often one a reachable rider needed. The pair is then discarded, the vehicle
+    sits idle for the tick, and the reachable rider got a worse match or none.
+    With lam > 0 a long-waiting hopeless rider becomes cheap and wins vehicles
+    outright, so this mostly bit the fairness setting.
+
+    The lam term is still subtracted from priced-out entries, keeping it a pure
+    per-row constant: lam stays provably inert when every request is matched.
+    """
+    base = np.where(eta > max_pickup_eta_s, INFEASIBLE_COST_S, eta)
+    return base - lam * elapsed[:, None]
+
 
 class BatchedAssignment:
     def __init__(
@@ -92,7 +118,7 @@ class BatchedAssignment:
         elapsed = np.fromiter(
             (now - r.request_time for r in reqs), dtype=np.float64, count=len(reqs)
         )
-        cost = eta - self.lam * elapsed[:, None]
+        cost = pickup_cost(eta, elapsed, self.lam, self.max_pickup_eta_s)
 
         self.solve_count += 1
         self.max_problem_size = max(self.max_problem_size, (len(reqs), idle.size))

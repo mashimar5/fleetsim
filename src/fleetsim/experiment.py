@@ -150,3 +150,48 @@ def run(scenario: Scenario, policy, fleet_size: int, seed: int = config.SIM_SEED
                 policy.solve_seconds_max < policy.window_s
             )
     return row
+
+
+# -- seed variation ----------------------------------------------------------
+#
+# One run is one draw: the seed sets initial vehicle placement (and state of
+# charge), and a simulation this sensitive to who is where at 08:00 lands a
+# KPI one histogram bin either side depending on it. Comparisons between
+# policies are therefore made on the same seeds and reported as paired
+# differences with a confidence interval, which cancels most of that noise.
+
+DEFAULT_SEEDS = (config.SIM_SEED, 1, 2, 3, 4)
+
+
+def run_seeds(scenario: Scenario, make_policy, fleet_size: int,
+              seeds=DEFAULT_SEEDS, **kw) -> pd.DataFrame:
+    """One row per seed. `make_policy` builds a fresh policy for each run,
+    because policies carry per-run state (tick counters, diagnostics)."""
+    return pd.DataFrame(
+        [run(scenario, make_policy(), fleet_size, seed=s, **kw) for s in seeds]
+    )
+
+
+def paired_ci(a: pd.DataFrame, b: pd.DataFrame, key: str,
+              confidence: float = 0.95) -> dict:
+    """Mean of each side and the mean paired difference b - a with a
+    t-interval. Rows must be aligned by seed."""
+    from scipy import stats
+
+    if list(a["seed"]) != list(b["seed"]):
+        raise ValueError("runs are not paired: seeds differ")
+    d = b[key].to_numpy(float) - a[key].to_numpy(float)
+    n = len(d)
+    half = (
+        stats.t.ppf(0.5 + confidence / 2, n - 1) * d.std(ddof=1) / np.sqrt(n)
+        if n > 1 else float("nan")
+    )
+    return {
+        "key": key,
+        "a_mean": float(a[key].mean()),
+        "b_mean": float(b[key].mean()),
+        "diff": float(d.mean()),
+        "ci_low": float(d.mean() - half),
+        "ci_high": float(d.mean() + half),
+        "n": n,
+    }

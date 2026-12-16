@@ -255,7 +255,13 @@ class Simulator:
                     self.policy.on_tick(t, self.pending, self.fleet, self.world)
                 )
 
-        counted_s = max(0.0, end_time - self.metrics.warmup_until)
+        # Revenue is attributed to requests arriving in [warmup, count_until),
+        # so fleet exposure is measured over the same window. Measuring it to
+        # end_time instead added the final ABANDON_AFTER_SECONDS of fleet time
+        # with no revenue counted against it, biasing utilisation low.
+        counted_s = max(
+            0.0, min(end_time, self.metrics.count_until) - self.metrics.warmup_until
+        )
         self.metrics.set_fleet_exposure(self.fleet.n, counted_s)
         return self.metrics
 

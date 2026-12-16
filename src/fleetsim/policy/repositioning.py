@@ -21,7 +21,7 @@ import numpy as np
 from scipy.optimize import linear_sum_assignment
 
 from fleetsim.policy.base import Assignment, TaskKind
-from fleetsim.policy.batched import BatchedAssignment
+from fleetsim.policy.batched import INFEASIBLE_COST_S, BatchedAssignment
 
 
 class BatchedWithRepositioning(BatchedAssignment):
@@ -91,12 +91,17 @@ class BatchedWithRepositioning(BatchedAssignment):
         target = idle.size * demand / total
         surplus = supply - target
 
-        src_zones = np.repeat(
-            np.arange(Z), np.maximum(np.floor(surplus), 0).astype(int)
-        )
-        dst_zones = np.repeat(
-            np.arange(Z), np.maximum(np.floor(-surplus), 0).astype(int)
-        )
+        # One entry per vehicle to move, ordered largest imbalance first so the
+        # max_moves cap below keeps the zones that matter most. Ordering by zone
+        # index instead (np.repeat over arange) made the cap keep whichever
+        # zones happened to have low matrix indices, which at fleet 4000-5000
+        # applies on nearly every repositioning round.
+        src_count = np.maximum(np.floor(surplus), 0).astype(int)
+        dst_count = np.maximum(np.floor(-surplus), 0).astype(int)
+        src_order = np.argsort(-src_count, kind="stable")
+        dst_order = np.argsort(-dst_count, kind="stable")
+        src_zones = np.repeat(src_order, src_count[src_order])
+        dst_zones = np.repeat(dst_order, dst_count[dst_order])
         if src_zones.size == 0 or dst_zones.size == 0:
             return []
 
@@ -108,7 +113,12 @@ class BatchedWithRepositioning(BatchedAssignment):
 
         hour = int(now // 3600) % 24
         cost = world.seconds[src_zones[:, None], dst_zones[None, :], hour]
-        rows, cols = linear_sum_assignment(cost)
+        # Moves beyond the reachability cap are priced out before the solve,
+        # not dropped after it, so an unreachable pairing cannot crowd out a
+        # reachable one (see batched.pickup_cost for the same issue).
+        rows, cols = linear_sum_assignment(
+            np.where(cost > self.max_reposition_eta_s, INFEASIBLE_COST_S, cost)
+        )
 
         # Materialise: pick a specific idle vehicle from each source zone.
         by_zone: dict[int, list[int]] = {}
